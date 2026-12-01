@@ -403,6 +403,30 @@ jobs:
           $i = 0
           while ($i -lt 100 -and (Test-Path "tk.yui.錠")) { Start-Sleep -Milliseconds 100; $i++ }
           Remove-Item "tk.yui.錠" -ErrorAction SilentlyContinue
+
+          # ★(g) 再起動をまたいだ錠は、pid が生きていても片付け、そう言うこと。
+          #   Windows でいちばん当たる道です（再起動のあと、錠に書かれた pid が
+          #   別のプロセスに付く）。tests/daemon.sh の (g) と同じ形を、ここで見ます。
+          #   ★pid にはこの PowerShell 自身（確実に生きている）、since=1（1970 年＝
+          #     どの起動よりも前）を使います。
+          #   ★「pid が居ません」と言わないことも見ます。ここでそう言うと嘘で、
+          #     記録からどちらの決まりが効いたか辿れなくなります。
+          #     対照は上の (b)（pid が居ないので片付けた）です。
+          if ($tl -notmatch "pid が居ません") { throw "pid の決まりで片付けたのに、そう言っていません: $tl" }
+          "yui-lock 1`nname=再起動の前の結`nmachine=$env:COMPUTERNAME`nos=win`npid=$PID`nsince=1`ntag=0`n" |
+            Set-Content -NoNewline -Encoding utf8NoBOM "tk.yui.錠"
+          $t3 = Start-Process -FilePath ".\yuid.exe" `
+            -ArgumentList "tk.yui","--write","--takeover","--idle","1","--port","39246" `
+            -PassThru -RedirectStandardError "tk3.err" -NoNewWindow
+          $t3.WaitForExit(15000) | Out-Null
+          $bl = Get-Content "tk3.err" -Raw
+          if ($bl -notmatch "OS の起動より前に書かれています") { throw "起動より前の錠を片付けたと言っていません: $bl" }
+          if ($bl -match "pid が居ません") { throw "生きている pid を『居ません』と言っています: $bl" }
+          if ($bl -notmatch "で待っています") { throw "起動より前の錠のあとに立っていません: $bl" }
+          if (Get-Process -Id $PID -ErrorAction SilentlyContinue) { } else { throw "pid の今の持ち主が無事ではありません" }
+          $i = 0
+          while ($i -lt 100 -and (Test-Path "tk.yui.錠")) { Start-Sleep -Milliseconds 100; $i++ }
+          Remove-Item "tk.yui.錠" -ErrorAction SilentlyContinue
           Write-Host "デーモン（段 1・段 2・残骸の錠）: 通りました"
 
       - name: 土台をまたぐ比較用のファイルを作る

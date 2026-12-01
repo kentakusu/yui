@@ -3567,7 +3567,9 @@ int yui_lock_look(const char *path, int *out) {
         long long since = 0;
         if (boot > 0 && lock_field(body, "since", sincebuf, sizeof sincebuf))
             since = strtoll(sincebuf, NULL, 10);
-        *out = (since > 0 && since < boot - LOCK_BOOT_SLACK) ? YUI_LOOK_STALE
+        /* ★STALE と分けて返します。どちらの決まりで残骸と言えたかを、
+         *   呼ぶ側が人に伝えられるように（「pid が居ません」は、ここでは嘘です） */
+        *out = (since > 0 && since < boot - LOCK_BOOT_SLACK) ? YUI_LOOK_BOOT
                                                              : YUI_LOOK_LIVE;
     }
 #endif
@@ -3580,7 +3582,7 @@ int yui_lock_stale(const char *path, int *out) {
     if (!out) return YUI_ERROR;
     *out = 0;
     if (yui_lock_look(path, &look) != YUI_OK) return YUI_ERROR;
-    *out = look == YUI_LOOK_STALE;
+    *out = look == YUI_LOOK_STALE || look == YUI_LOOK_BOOT;
     return YUI_OK;
 }
 

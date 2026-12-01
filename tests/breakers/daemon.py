@@ -257,8 +257,28 @@ BREAKS = [
         [
             (
                 "yui.c",
-                "    *out = pid_alive(strtoul(pidbuf, NULL, 10)) == 0 ? YUI_LOOK_STALE : YUI_LOOK_LIVE;",
-                "    *out = YUI_LOOK_STALE;\n    (void)pidbuf;",
+                "    if (pid_alive(strtoul(pidbuf, NULL, 10)) == 0) {",
+                "    if (1) {",
+            ),
+        ],
+    ),
+    (
+        '★起動時刻の決まりで片付けたのに「pid が居ません」と言う（どちらが効いたか辿れない）',
+        [
+            (
+                "yui.c",
+                "        *out = (since > 0 && since < boot - LOCK_BOOT_SLACK) ? YUI_LOOK_BOOT",
+                "        *out = (since > 0 && since < boot - LOCK_BOOT_SLACK) ? YUI_LOOK_STALE",
+            ),
+        ],
+    ),
+    (
+        '★起動時刻の決まりを外す（再起動をまたいで pid が使い回されると片付かない）',
+        [
+            (
+                "yui.c",
+                "        *out = (since > 0 && since < boot - LOCK_BOOT_SLACK) ? YUI_LOOK_BOOT",
+                "        *out = (0 && since > 0 && since < boot - LOCK_BOOT_SLACK) ? YUI_LOOK_BOOT",
             ),
         ],
     ),
