@@ -968,7 +968,7 @@ static void usage(const char *me) {
  */
 static void lock_advice(int look, int takeover, const char *path) {
     char body[1024];
-    if (look == YUI_LOOK_STALE) {
+    if (look == YUI_LOOK_STALE || look == YUI_LOOK_BOOT) {
         /* ★ここだけが --takeover で片付く見立てです */
         if (!takeover)
             fputs("yuid: ★残骸かもしれません。常駐させるなら --takeover を"
@@ -1198,9 +1198,21 @@ int main(int argc, char **argv) {
          */
         if (busy && takeover && yui_lock_stale(path, &stale) == YUI_OK && stale) {
             char was[1024];
+            int why = YUI_LOOK_NONE;
             if (yui_lock_owner(path, was, sizeof was) != YUI_OK) was[0] = 0;
-            fputs("yuid: 残骸の錠を片付けて建て直します"
-                  "（この機械が書いた錠で、pid が居ません）\n", stderr);
+            /*
+             * ★どちらの決まりで残骸と言えたかを分けて言います。
+             *   起動時刻の決まりで片付けたのに「pid が居ません」と言うと嘘になり、
+             *   記録からどちらが効いたのかも分からなくなります。
+             */
+            if (yui_lock_look(path, &why) != YUI_OK) why = YUI_LOOK_NONE;
+            if (why == YUI_LOOK_BOOT)
+                fputs("yuid: 残骸の錠を片付けて建て直します"
+                      "（この機械が書いた錠で、OS の起動より前に書かれています。"
+                      "pid は見ていません）\n", stderr);
+            else
+                fputs("yuid: 残骸の錠を片付けて建て直します"
+                      "（この機械が書いた錠で、pid が居ません）\n", stderr);
             fputs(was, stderr);
             yui_close(db);
             db = NULL;
