@@ -787,6 +787,30 @@ out=$("$YUID" "$S3" --lan 127.0.0.2 --secret-file "$D/無いファイル" --port
 rc=$?
 check "合言葉のファイルが無いときに立たないこと" "2" "$rc"
 
+# -- LAN の口を開けないとき（--lan-wait）。★192.0.2.1 は文書用のアドレス（RFC 5737）で、
+#    どの機械のものでもありません。だから必ず開けず、土台を問わずに確かめられます。
+#    ★ここは 127.0.0.1 の口を取るので、S3PORT ではなく専用の口を使います。
+out=$("$YUID" "$S3" --lan 192.0.2.1 --secret-file "$SEC" --port 39310 --idle 1 \
+    --lan-wait 0 2>&1)
+rc=$?
+check "★自分のものでないアドレスでは立たないこと（--lan-wait 0）" "3" "$rc"
+has "を使えません（エラー " "$out" "★そのとき失敗の番号を言うこと（原因を記録から絞るため）"
+hasnt "（エラー 0・" "$out" "★その番号が 0 ではないこと（取り損ねていないこと）"
+hasnt "まだ使えません" "$out" "★--lan-wait 0 では開き直さないこと"
+hasnt "で待っています" "$out" "そのとき待ち受けを始めないこと"
+
+t0=$(date +%s)
+out=$("$YUID" "$S3" --lan 192.0.2.1 --secret-file "$SEC" --port 39311 --idle 1 \
+    --lan-wait 2 2>&1)
+rc=$?
+waited=$(($(date +%s) - t0))
+check "★開き直しても開けなければ、最後は立たないこと" "3" "$rc"
+has "まだ使えません" "$out" "★すぐにはあきらめず、開き直すと言うこと"
+has "2 秒まで開き直します" "$out" "そのとき何秒まで待つかを言うこと"
+# ★秒の境目で 1 秒ずれることがあるので「2 秒以上」で見ます。開き直しを外すと 0〜1 になります
+check "★実際に開き直して待つこと（2 秒以上）" "yes" \
+    "$(if [ "$waited" -ge 2 ]; then echo yes; else echo "no:${waited}秒"; fi)"
+
 # -- 門が効くこと。★127.0.0.1 以外に出せるアドレスを探します。
 #    見つからない環境では、無理に通さず「見ていません」と出します（tests/README.md）。
 LANADDR=""
@@ -807,7 +831,9 @@ for cand in 127.0.0.2 \
     tries=0
     while [ "$i" -lt 39258 ] && [ "$tries" -lt 3 ]; do
         tries=$((tries + 1))
+        # ★--lan-wait 0: 開けない候補はすぐ終わらせて次へ進むため（開き直すと 1 候補で詰まる）
         "$YUID" "$S3" --write --lan "$cand" --secret-file "$SEC" --port "$i" --idle 600 \
+            --lan-wait 0 \
             > "$D/log3" 2>&1 &
         echo $! > "$D/pid3"
         j=0
@@ -899,6 +925,31 @@ else
     hasnt '"bye":true' "$out" "★loopback では切らないこと"
 
     if [ -s "$D/pid3" ]; then kill "$(cat "$D/pid3")" 2> /dev/null; fi
+fi
+
+# -- ★ふさがれていた LAN の口が、待つ間に空けば開けること（--lan-wait の本題）。
+#    口をふさぐ役に python3 を使います。無い土台・LAN のアドレスが無い土台では
+#    「見ていません」と出します。
+if [ -n "$LANADDR" ] && command -v python3 > /dev/null 2>&1; then
+    python3 -c 'import socket,sys,time
+s=socket.socket(); s.bind((sys.argv[1],int(sys.argv[2]))); s.listen(1)
+print("ふさいだ", flush=True); time.sleep(3); s.close()' "$LANADDR" 39312 > "$D/hold" 2>&1 &
+    hp=$!
+    j=0
+    while [ "$j" -lt 50 ] && ! grep -q "ふさいだ" "$D/hold" 2> /dev/null; do
+        j=$((j + 1))
+        sleep 0.1
+    done
+    out=$("$YUID" "$S3" --lan "$LANADDR" --secret-file "$SEC" --port 39312 --idle 1 \
+        --lan-wait 20 2>&1)
+    rc=$?
+    wait "$hp" 2> /dev/null
+    check "★ふさがれていた口が空けば、立って普通に終わること" "0" "$rc"
+    has "まだ使えません" "$out" "★はじめは開けないと言うこと（ふさがれていたことの確かめ）"
+    has "を開けました" "$out" "★空いたあとに開けたと言うこと"
+    has "でも待っています" "$out" "★そのあと LAN の口で待ち受けること"
+else
+    echo "-- 見ていません: LAN の口が空くのを待って開けること（LAN のアドレスか python3 が無い）"
 fi
 
 # ---------------------------------------------------------------- 締め

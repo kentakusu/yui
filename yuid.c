@@ -109,12 +109,76 @@ typedef int sock_t;
 #define STAMP_MAX 4 /* 1 文で帰属を押す相手の上限（作る=1・結ぶ=2） */
 #define DEFAULT_HIGH_WATER (1UL * 1024UL * 1024UL)
 #define DEFAULT_MAX_OUT    (8UL * 1024UL * 1024UL)
+/*
+ * ★LAN の口を開けなかったとき、あきらめるまで開き直す秒数（--lan-wait）。
+ *   OS の起動の直後に立つと、口を開けられないことがあります（Windows で、起動時の
+ *   引き金で立った 1 本だけが毎回 断られた。サインインの後に立て直すと通った）。
+ *   すぐ終わると、サインインが無い朝はその層が立たないままになります。
+ */
+#define DEFAULT_LAN_WAIT 120
+#define LAN_RETRY_MS     2000
 
 /* ★Ctrl-C で落ちると錠が残ります。合図を受けて、閉じてから終わります */
 static volatile sig_atomic_t stop_now = 0;
 static void on_signal(int sig) {
     (void)sig;
     stop_now = 1;
+}
+
+/*
+ * 直前のソケットの失敗の番号。★文に出すためです。番号が無いと、
+ *   「アドレスが無い」「誰かが使っている」「断られた」を記録から見分けられません。
+ */
+static int sock_errno(void) {
+#ifdef _WIN32
+    return WSAGetLastError();
+#else
+    return errno;
+#endif
+}
+
+/* 少し眠る。★C99 に眠る関数が無いので、土台ごとに用意します（yui.c の nap_ms と同じ） */
+static void nap_ms(int ms) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    (void)nanosleep(&ts, NULL);
+#endif
+}
+
+/*
+ * LAN の口を 1 回 開いてみます。開けたらその口を、だめなら SOCK_BAD を返し、
+ *   *err に失敗の番号を入れます。★失敗した口は閉じます（開き直すたびに作り直すため。
+ *   bind に失敗した口をもう一度 bind に使えるかは土台によって違います）。
+ */
+static sock_t lan_open(const char *lan_addr, int port, int *err) {
+    struct sockaddr_in la;
+    int yes = 1;
+    sock_t s = socket(AF_INET, SOCK_STREAM, 0);
+    *err = 0;
+    if (s == SOCK_BAD) {
+        *err = sock_errno();
+        return SOCK_BAD;
+    }
+#ifdef _WIN32
+    (void)setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&yes, sizeof yes);
+#else
+    (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+#endif
+    memset(&la, 0, sizeof la);
+    la.sin_family = AF_INET;
+    la.sin_port = htons((unsigned short)port);
+    /* ★ここへ来る前に inet_pton で読めることを確かめてあります */
+    (void)inet_pton(AF_INET, lan_addr, &la.sin_addr);
+    if (bind(s, (struct sockaddr *)&la, (int)sizeof la) != 0 || listen(s, 8) != 0) {
+        *err = sock_errno();
+        sock_close(s);
+        return SOCK_BAD;
+    }
+    return s;
 }
 
 /* ------------------------------------------------------------- 伸びる袋 */
@@ -948,6 +1012,9 @@ static void usage(const char *me) {
             "              ★--secret-file が無いと立ちません（後ろに何も居ない穴を\n"
             "              開けて忘れるのを防ぐため）。0.0.0.0 は受け付けません\n"
             "              （127.0.0.1 の口と重なります）。例 --lan 192.168.1.23\n"
+            "  --lan-wait  LAN の口を開けないとき、開き直す秒数（既定 %d・0 で待たない）。\n"
+            "              ★OS の起動の直後は開けないことがあるためです。\n"
+            "              待つ間、127.0.0.1 の口は答えません\n"
             "  --secret-file 合言葉を書いた 1 ファイル（★リポジトリに入れない所に置く）。\n"
             "              LAN の口から来た接続は、最初の 1 行で「合言葉 <値>」を\n"
             "              送るまで、読むことも通しません。\n"
@@ -957,7 +1024,8 @@ static void usage(const char *me) {
             "  --max-rows  1 回の問い合わせで返す行の上限（既定 %d・0 で外す）\n"
             "              ★超えたら打ち切り、end に cut を付けて言います\n"
             "  --max-out   受け取らない接続を切るまでの溜まり（バイト・既定 %lu）\n",
-            me, STAMP_MAX, DEFAULT_PORT, DEFAULT_MAX_ROWS, (unsigned long)DEFAULT_MAX_OUT);
+            me, STAMP_MAX, DEFAULT_LAN_WAIT, DEFAULT_PORT, DEFAULT_MAX_ROWS,
+            (unsigned long)DEFAULT_MAX_OUT);
 }
 
 /*
@@ -1019,6 +1087,7 @@ int main(int argc, char **argv) {
     const char *lan_addr = NULL;
     const char *secret_path = NULL;
     char *secret = NULL;
+    int lan_wait = DEFAULT_LAN_WAIT; /* --lan-wait。LAN の口を開き直す秒数（0 で待たない） */
 
 #ifdef _WIN32
     {
@@ -1058,6 +1127,9 @@ int main(int argc, char **argv) {
             lan_addr = argv[++i];
         } else if (strcmp(argv[i], "--secret-file") == 0 && i + 1 < argc) {
             secret_path = argv[++i];
+        } else if (strcmp(argv[i], "--lan-wait") == 0 && i + 1 < argc) {
+            lan_wait = atoi(argv[++i]);
+            if (lan_wait < 0) lan_wait = 0;
         } else if (argv[i][0] == '-') {
             usage(argv[0]);
             return 2;
@@ -1251,36 +1323,38 @@ int main(int argc, char **argv) {
      *   閉じ忘れる道を作らないため）。
      */
     if (lan_addr) {
-        struct sockaddr_in la;
-        lan_lis = socket(AF_INET, SOCK_STREAM, 0);
-        if (lan_lis == SOCK_BAD) {
-            fputs("yuid: LAN の口を作れません\n", stderr);
-            yui_close(db);
-            sock_close(lis);
-            return 1;
+        /*
+         * ★開けなければ、--lan-wait 秒まで開き直します（DEFAULT_LAN_WAIT に理由）。
+         *   待っている間、127.0.0.1 の口は開いていますが答えません（繋いだ側は待たされます）。
+         *   ★失敗の番号を必ず出します。番号が無い記録からは原因を絞れませんでした。
+         */
+        time_t t0 = time(NULL);
+        int err = 0, said = 0;
+        for (;;) {
+            lan_lis = lan_open(lan_addr, port, &err);
+            if (lan_lis != SOCK_BAD) break;
+            if (stop_now || (long)(time(NULL) - t0) >= (long)lan_wait) {
+                fprintf(stderr,
+                        "yuid: %s:%d を使えません（エラー %d・%ld 秒 開き直しました）。"
+                        "そのアドレスがこの機械のものか、もう 1 つ立っていないかを"
+                        "見てください\n",
+                        lan_addr, port, err, (long)(time(NULL) - t0));
+                yui_close(db);
+                sock_close(lis);
+                return 3;
+            }
+            if (!said) {
+                fprintf(stderr,
+                        "yuid: %s:%d をまだ使えません（エラー %d）。"
+                        "%d 秒まで開き直します\n",
+                        lan_addr, port, err, lan_wait);
+                said = 1;
+            }
+            nap_ms(LAN_RETRY_MS);
         }
-#ifdef _WIN32
-        (void)setsockopt(lan_lis, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&yes,
-                         sizeof yes);
-#else
-        (void)setsockopt(lan_lis, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
-#endif
-        memset(&la, 0, sizeof la);
-        la.sin_family = AF_INET;
-        la.sin_port = htons((unsigned short)port);
-        /* ★ここへ来る前に inet_pton で読めることを確かめてあります */
-        (void)inet_pton(AF_INET, lan_addr, &la.sin_addr);
-        if (bind(lan_lis, (struct sockaddr *)&la, (int)sizeof la) != 0 ||
-            listen(lan_lis, 8) != 0) {
-            fprintf(stderr,
-                    "yuid: %s:%d を使えません。そのアドレスがこの機械のものか、"
-                    "もう 1 つ立っていないかを見てください\n",
-                    lan_addr, port);
-            sock_close(lan_lis);
-            yui_close(db);
-            sock_close(lis);
-            return 3;
-        }
+        if (said)
+            fprintf(stderr, "yuid: %s:%d を開けました（%ld 秒 待ちました）\n", lan_addr,
+                    port, (long)(time(NULL) - t0));
     }
 
     if (yui_notice(db)) fprintf(stderr, "yuid: お知らせ: %s\n", yui_notice(db));
