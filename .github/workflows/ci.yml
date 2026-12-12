@@ -427,7 +427,19 @@ jobs:
           $i = 0
           while ($i -lt 100 -and (Test-Path "tk.yui.錠")) { Start-Sleep -Milliseconds 100; $i++ }
           Remove-Item "tk.yui.錠" -ErrorAction SilentlyContinue
-          Write-Host "デーモン（段 1・段 2・残骸の錠）: 通りました"
+
+          # (h) ★LAN の口を開けないとき、Windows の失敗の番号（WSAGetLastError）を出すこと。
+          #   ★番号を取る道は Windows と POSIX で別なので、ここで Windows の側を見ます。
+          #   192.0.2.1 は文書用のアドレス（RFC 5737）で、どの機械のものでもありません
+          #   （10049 ＝ WSAEADDRNOTAVAIL）。--lan-wait 0 で待たせません。
+          "この合言葉は 16 バイトを超えています" | Set-Content -NoNewline -Encoding utf8NoBOM "lan.sec"
+          $ln = (.\yuid.exe lan.yui --lan 192.0.2.1 --secret-file lan.sec --port 39248 --idle 1 --lan-wait 0 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 3) { throw "自分のものでないアドレスで 3 を返しません（rc=$LASTEXITCODE）: $ln" }
+          if ($ln -notmatch "エラー 10049") { throw "Windows の失敗の番号を言っていません: $ln" }
+          if ($ln -match "まだ使えません") { throw "--lan-wait 0 なのに開き直しています: $ln" }
+          # ★意図して 3 で終わらせたので打ち消します（上の 2 本 目のところに理由）
+          $global:LASTEXITCODE = 0
+          Write-Host "デーモン（段 1・段 2・残骸の錠・LAN の口の番号）: 通りました"
 
       - name: 土台をまたぐ比較用のファイルを作る
         run: type tests\compat.txt | .\yui.exe compat.yui
