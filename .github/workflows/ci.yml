@@ -437,6 +437,8 @@ jobs:
           if ($LASTEXITCODE -ne 3) { throw "自分のものでないアドレスで 3 を返しません（rc=$LASTEXITCODE）: $ln" }
           if ($ln -notmatch "エラー 10049") { throw "Windows の失敗の番号を言っていません: $ln" }
           if ($ln -match "まだ使えません") { throw "--lan-wait 0 なのに開き直しています: $ln" }
+          # ★意図して 3 で終わらせたので打ち消します（上の 2 本 目のところに理由）
+          $global:LASTEXITCODE = 0
           Write-Host "デーモン（段 1・段 2・残骸の錠・LAN の口の番号）: 通りました"
 
       - name: 土台をまたぐ比較用のファイルを作る

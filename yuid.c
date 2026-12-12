@@ -1339,6 +1339,9 @@ int main(int argc, char **argv) {
                         "そのアドレスがこの機械のものか、もう 1 つ立っていないかを"
                         "見てください\n",
                         lan_addr, port, err, (long)(time(NULL) - t0));
+                /* ★合言葉も消してから終わります（終わりの片付けと同じ。ASan の漏れ検査が見ます） */
+                memset(secret, 0, strlen(secret));
+                free(secret);
                 yui_close(db);
                 sock_close(lis);
                 return 3;
